@@ -1,4 +1,7 @@
 # 版权https://github.com/royalneverwin/beating-heart
+# 这是一个用Python实现的心形图案，具有跳动效果和光晕效果。你可以通过调整参数来改变心形的大小、跳动的频率和光晕的范围。
+# 你可以运行这个代码来看到一个漂亮的跳动心形图案，
+# 适合用来表达爱意或者庆祝特殊的日子，比如情人节、纪念日等。希望你喜欢这个小项目！
 
 from tkinter import * # Python 实现GUI界面的包
 from math import sin, cos, pi, log
