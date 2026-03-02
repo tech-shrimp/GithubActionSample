@@ -13,7 +13,15 @@ appSecret = os.environ.get("APP_SECRET")
 openId = os.environ.get("OPEN_ID")
 # 天气预报模板ID
 weather_template_id = os.environ.get("TEMPLATE_ID")
-
+# 需要发送天气预报的城市
+city = os.environ.get("CITY")
+# 以上参数都需要在环境变量中设置，具体操作可以参考：https://www.jianshu.com/p/1c8b9e5a0c7b
+# 也可以直接在代码中赋值，例如：
+# appID = "wx1234567890abcdef"
+# appSecret = "abcdef1234567890abcdef1234567890"
+# openId = "o1234567890abcdef"
+# weather_template_id = "abcdef1234567890abcdef1234567890"
+# city = "淄博"
 def get_weather(my_city):
     urls = ["http://www.weather.com.cn/textFC/hb.shtml",
             "http://www.weather.com.cn/textFC/db.shtml",
