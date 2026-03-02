@@ -8,6 +8,14 @@ from math import sin, cos, pi, log
 import random
 import time
 
+# 参数设置
+# 你可以修改这些参数来调整心形的大小、跳动的频率和光晕的范围
+# CANVAS_WIDTH和CANVAS_HEIGHT定义了画布的宽度和高度，CANVAS_CENTER_X和CANVAS_CENTER_Y定义了画布中心的坐标，IMAGE_ENLARGE定义了心形图案的放大倍数。
+# scatter_inside函数用于在心形图案内部随机散布点，heart_function函数定义了心形的数学函数，shrink函数用于缩小点的位置以创建跳动效果。
+# Heart类负责生成心形图案的点，并计算每一帧的点位置，render方法用于在画布上绘制点。draw函数负责更新画布以创建动画效果。
+# 你可以通过修改Heart类中的build方法来调整心形图案的点的数量和分布，以及calc方法中的ratio参数来调整跳动的频率和范围。希望你喜欢这个小项目！
+# 你可以运行这个代码来看到一个漂亮的跳动心形图案，适合用来表达爱意或者庆祝特殊的日子，比如情人节、纪念日等。希望你喜欢这个小项目！
+
 CANVAS_WIDTH = 640
 CANVAS_HEIGHT = 480
 CANVAS_CENTER_X = CANVAS_WIDTH / 2
