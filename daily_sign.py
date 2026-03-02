@@ -1,6 +1,9 @@
+# !/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 import os
 import requests
-
+# 需要在环境变量中设置JD_COOKIE，值为京东cookie
 cookie = os.environ.get("JD_COOKIE")
 
 url = ("https://api.m.jd.com/client.action?functionId=signBeanAct&body=%7B%22fp%22%3A%22-1%22%2C%22shshshfp%22%3A%22-1"
@@ -18,6 +21,7 @@ headers = {"Connection": 'keep-alive',
            "Accept-Encoding": "gzip,deflate",
            "Cookie": cookie
            }
-
+# 发送签到请求
+# 需要在环境变量中设置JD_COOKIE，值为京东cookie
 response = requests.post(url=url, headers=headers)
 print(response.text)
