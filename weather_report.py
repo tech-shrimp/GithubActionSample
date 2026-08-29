@@ -1,94 +1,74 @@
 ```python
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
-微信天气推送服务
-================
+微信公众号天气推送
+==================================================
 
 功能：
-1. 从中国天气网获取指定城市当天的天气预报
-2. 获取微信公众号 access_token
-3. 获取每日寄语
-4. 通过微信公众号模板消息发送天气信息
+1. 获取指定城市当天的天气
+2. 获取每日寄语
+3. 获取微信公众号 access_token
+4. 发送微信公众号模板消息
 
-运行：
-    python weather_push.py
-    python weather_push.py --city 吉安
+适用于：
+    GitHub Actions
 
-环境变量：
-    APP_ID          微信公众号 AppID
-    APP_SECRET      微信公众号 AppSecret
-    OPEN_ID         接收消息的用户 OpenID
-    TEMPLATE_ID     微信模板 ID
+默认城市：
+    吉安
+
+默认时区：
+    Asia/Shanghai
+
+必需环境变量：
+    APP_ID
+    APP_SECRET
+    OPEN_ID
+    TEMPLATE_ID
 
 可选环境变量：
-    CITY            默认城市，默认：吉安
-    REQUEST_TIMEOUT 请求超时时间，默认：10
-    NOTE_TIMEOUT    每日寄语请求超时时间，默认：5
-    TZ              时区，默认：Asia/Shanghai
+    CITY
+
+模板字段默认：
+    date
+    region
+    weather
+    temp
+    wind_dir
+    today_note
 """
+
 
 from __future__ import annotations
 
 import argparse
-import datetime as dt
+import datetime as datetime_module
 import logging
 import os
 import re
-import threading
+import sys
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
-from zoneinfo import ZoneInfo
+from typing import Any, Dict, Optional
 
 import requests
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from zoneinfo import ZoneInfo
 
 
 # ============================================================
-# 日志配置
+# 基础配置
 # ============================================================
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)s | %(message)s",
-)
-
-logger = logging.getLogger("weather_push")
-
-
-# ============================================================
-# 常量
-# ============================================================
-
-WEATHER_URLS = [
-    "https://www.weather.com.cn/textFC/hb.shtml",  # 华北
-    "https://www.weather.com.cn/textFC/db.shtml",  # 东北
-    "https://www.weather.com.cn/textFC/hd.shtml",  # 华东
-    "https://www.weather.com.cn/textFC/hz.shtml",  # 华中
-    "https://www.weather.com.cn/textFC/hn.shtml",  # 华南
-    "https://www.weather.com.cn/textFC/xb.shtml",  # 西北
-    "https://www.weather.com.cn/textFC/xn.shtml",  # 西南
-]
-
-WECHAT_TOKEN_URL = "https://api.weixin.qq.com/cgi-bin/token"
-
-WECHAT_TEMPLATE_SEND_URL = (
-    "https://api.weixin.qq.com/cgi-bin/message/template/send"
-)
-
-INSPIRATION_URL = (
-    "https://api.lovelive.tools/api/SweetNothings/Serialization/Json"
-)
-
-DEFAULT_WEATHER_URL = "https://www.weather.com.cn/"
+APP_NAME = "微信天气推送"
 
 DEFAULT_CITY = "吉安"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 
-DEFAULT_REQUEST_TIMEOUT = 10
-DEFAULT_NOTE_TIMEOUT = 5
-
-DEFAULT_NOTE = "愿你的一天充满阳光和微笑！"
+REQUEST_TIMEOUT = 15
+INSPIRATION_TIMEOUT = 8
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -98,26 +78,96 @@ USER_AGENT = (
 
 
 # ============================================================
-# 配置
+# 微信接口
 # ============================================================
 
-@dataclass(frozen=True)
+WECHAT_TOKEN_URL = (
+    "https://api.weixin.qq.com/cgi-bin/token"
+)
+
+WECHAT_TEMPLATE_SEND_URL = (
+    "https://api.weixin.qq.com/cgi-bin/message/template/send"
+)
+
+
+# ============================================================
+# 每日寄语接口
+# ============================================================
+
+INSPIRATION_URL = (
+    "https://api.lovelive.tools/api/SweetNothings/Serialization/Json"
+)
+
+DEFAULT_INSPIRATION = (
+    "愿你的一天充满阳光和微笑！"
+)
+
+
+# ============================================================
+# 中国天气网
+# ============================================================
+
+# 吉安目前有独立城市页面。
+# 中国天气网当前页面可以确认吉安属于江西，
+# 并提供吉安及下属地区的城市预报列表。
+WEATHER_CITY_URLS = {
+    "吉安": "https://jx.weather.com.cn/jian/index.shtml",
+    "南昌": "https://jx.weather.com.cn/nanchang/index.shtml",
+    "九江": "https://jx.weather.com.cn/jiujiang/index.shtml",
+    "上饶": "https://jx.weather.com.cn/shangrao/index.shtml",
+    "抚州": "https://jx.weather.com.cn/fuzhou/index.shtml",
+    "宜春": "https://jx.weather.com.cn/yichun/index.shtml",
+    "赣州": "https://jx.weather.com.cn/ganzhou/index.shtml",
+    "景德镇": "https://jx.weather.com.cn/jingdezhen/index.shtml",
+    "萍乡": "https://jx.weather.com.cn/pingxiang/index.shtml",
+    "新余": "https://jx.weather.com.cn/xinyu/index.shtml",
+    "鹰潭": "https://jx.weather.com.cn/yingtan/index.shtml",
+}
+
+# 如果以后增加城市，可以继续在这里添加。
+#
+# 例如：
+#
+# "北京": "https://www.weather.com.cn/weather1d/101010100.shtml"
+
+
+# ============================================================
+# 日志
+# ============================================================
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s | %(levelname)s | %(message)s",
+)
+
+logger = logging.getLogger(APP_NAME)
+
+
+# ============================================================
+# 数据结构
+# ============================================================
+
+@dataclass
 class Config:
-    """应用配置。"""
+    """程序配置。"""
 
     app_id: str
     app_secret: str
     open_id: str
     template_id: str
 
-    city: str = DEFAULT_CITY
-    timezone: str = DEFAULT_TIMEZONE
+    city: str
+    timezone: str
 
-    request_timeout: int = DEFAULT_REQUEST_TIMEOUT
-    note_timeout: int = DEFAULT_NOTE_TIMEOUT
+    date_field: str
+    region_field: str
+    weather_field: str
+    temp_field: str
+    wind_field: str
+    note_field: str
 
     @classmethod
-    def from_env(cls) -> "Config":
+    def from_environment(cls) -> "Config":
         """从环境变量读取配置。"""
 
         return cls(
@@ -125,21 +175,45 @@ class Config:
             app_secret=os.getenv("APP_SECRET", "").strip(),
             open_id=os.getenv("OPEN_ID", "").strip(),
             template_id=os.getenv("TEMPLATE_ID", "").strip(),
-            city=os.getenv("CITY", DEFAULT_CITY).strip() or DEFAULT_CITY,
-            timezone=os.getenv("TZ", DEFAULT_TIMEZONE).strip()
-            or DEFAULT_TIMEZONE,
-            request_timeout=_read_positive_int(
-                "REQUEST_TIMEOUT",
-                DEFAULT_REQUEST_TIMEOUT,
+
+            city=(
+                os.getenv("CITY", DEFAULT_CITY).strip()
+                or DEFAULT_CITY
             ),
-            note_timeout=_read_positive_int(
-                "NOTE_TIMEOUT",
-                DEFAULT_NOTE_TIMEOUT,
+
+            timezone=(
+                os.getenv("TZ", DEFAULT_TIMEZONE).strip()
+                or DEFAULT_TIMEZONE
+            ),
+
+            # 微信模板字段
+            date_field=(
+                os.getenv("DATE_FIELD", "date").strip()
+            ),
+
+            region_field=(
+                os.getenv("REGION_FIELD", "region").strip()
+            ),
+
+            weather_field=(
+                os.getenv("WEATHER_FIELD", "weather").strip()
+            ),
+
+            temp_field=(
+                os.getenv("TEMP_FIELD", "temp").strip()
+            ),
+
+            wind_field=(
+                os.getenv("WIND_FIELD", "wind_dir").strip()
+            ),
+
+            note_field=(
+                os.getenv("NOTE_FIELD", "today_note").strip()
             ),
         )
 
     def validate(self) -> None:
-        """检查必要配置。"""
+        """检查配置。"""
 
         missing = []
 
@@ -156,51 +230,144 @@ class Config:
             missing.append("TEMPLATE_ID")
 
         if missing:
-            raise RuntimeError(
-                "缺少必要的环境变量："
+            raise ValueError(
+                "缺少必要的 GitHub Secrets："
                 + ", ".join(missing)
             )
 
         try:
             ZoneInfo(self.timezone)
         except Exception as exc:
-            raise RuntimeError(
-                f"无效时区配置：{self.timezone}"
+            raise ValueError(
+                f"无效时区：{self.timezone}"
             ) from exc
 
 
-def _read_positive_int(name: str, default: int) -> int:
-    """读取正整数环境变量。"""
+@dataclass
+class WeatherData:
+    """天气数据。"""
 
-    value = os.getenv(name)
+    city: str
+    date: datetime_module.date
 
-    if not value:
-        return default
+    weather: str
+    high_temperature: str
+    low_temperature: str
 
-    try:
-        result = int(value)
+    wind_day: str
+    wind_night: str
 
-        if result <= 0:
-            raise ValueError
+    @property
+    def temperature(self) -> str:
+        """生成温度范围。"""
 
-        return result
+        high = self.high_temperature
+        low = self.low_temperature
 
-    except ValueError:
-        logger.warning(
-            "%s=%r 不是有效正整数，使用默认值 %s",
-            name,
-            value,
-            default,
-        )
-        return default
+        if high != "-" and low != "-":
+            return f"{low}~{high}℃"
+
+        if high != "-":
+            return f"{high}℃"
+
+        if low != "-":
+            return f"{low}℃"
+
+        return "暂无"
+
+    @property
+    def wind(self) -> str:
+        """生成风力信息。"""
+
+        if self.wind_day not in ("", "-", "--"):
+            return self.wind_day
+
+        if self.wind_night not in ("", "-", "--"):
+            return self.wind_night
+
+        return "暂无"
 
 
 # ============================================================
-# HTTP Session
+# 工具函数
 # ============================================================
+
+def clean_text(value: str) -> str:
+    """清洗文本。"""
+
+    if value is None:
+        return ""
+
+    value = value.replace("\xa0", " ")
+    value = value.replace("\u3000", " ")
+
+    return re.sub(
+        r"\s+",
+        " ",
+        value,
+    ).strip()
+
+
+def normalize_city(city: str) -> str:
+    """标准化城市名称。"""
+
+    city = clean_text(city)
+
+    suffixes = (
+        "特别行政区",
+        "自治州",
+        "地区",
+        "盟",
+        "市",
+    )
+
+    for suffix in suffixes:
+        if city.endswith(suffix):
+            city = city[:-len(suffix)]
+            break
+
+    return city
+
+
+def city_equal(
+    actual_city: str,
+    target_city: str,
+) -> bool:
+    """判断城市是否相同。"""
+
+    return (
+        normalize_city(actual_city)
+        == normalize_city(target_city)
+    )
+
+
+def get_today(timezone_name: str) -> datetime_module.date:
+    """按照指定时区获取今天。"""
+
+    now = datetime_module.datetime.now(
+        ZoneInfo(timezone_name)
+    )
+
+    return now.date()
+
+
+def clean_temperature(value: str) -> str:
+    """清洗温度。"""
+
+    value = clean_text(value)
+
+    value = value.replace("℃", "")
+    value = value.replace("°C", "")
+    value = value.replace("°", "")
+
+    if value in ("", "-", "--", "---"):
+        return "-"
+
+    return value
+
 
 def create_session() -> requests.Session:
-    """创建带连接池和重试机制的 HTTP Session。"""
+    """创建 HTTP Session。"""
 
     session = requests.Session()
 
@@ -209,19 +376,40 @@ def create_session() -> requests.Session:
         connect=3,
         read=3,
         backoff_factor=0.5,
-        status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=frozenset({"GET", "POST"}),
+
+        status_forcelist=(
+            429,
+            500,
+            502,
+            503,
+            504,
+        ),
+
+        allowed_methods=frozenset(
+            {
+                "GET",
+                "POST",
+            }
+        ),
+
         raise_on_status=False,
     )
 
     adapter = HTTPAdapter(
         max_retries=retry,
-        pool_connections=10,
-        pool_maxsize=10,
+        pool_connections=5,
+        pool_maxsize=5,
     )
 
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
+    session.mount(
+        "https://",
+        adapter,
+    )
+
+    session.mount(
+        "http://",
+        adapter,
+    )
 
     session.headers.update(
         {
@@ -237,96 +425,7 @@ def create_session() -> requests.Session:
 
 
 # ============================================================
-# 数据模型
-# ============================================================
-
-@dataclass(frozen=True)
-class WeatherData:
-    """天气数据。"""
-
-    city: str
-    temperature: str
-    weather: str
-    wind: str
-    date: dt.date
-
-    def as_tuple(self) -> Tuple[str, str, str, str]:
-        """兼容原来的元组结构。"""
-
-        return (
-            self.city,
-            self.temperature,
-            self.weather,
-            self.wind,
-        )
-
-
-# ============================================================
-# 工具函数
-# ============================================================
-
-def get_today(timezone_name: str) -> dt.date:
-    """按照指定时区获取今天的日期。"""
-
-    timezone = ZoneInfo(timezone_name)
-
-    return dt.datetime.now(timezone).date()
-
-
-def normalize_city_name(city: str) -> str:
-    """
-    标准化城市名称。
-
-    例如：
-        吉安   -> 吉安
-        吉安市 -> 吉安
-        北京市 -> 北京
-    """
-
-    city = re.sub(r"\s+", "", city.strip())
-
-    suffixes = (
-        "特别行政区",
-        "自治州",
-        "地区",
-        "盟",
-        "市",
-    )
-
-    for suffix in suffixes:
-        if city.endswith(suffix):
-            city = city[: -len(suffix)]
-            break
-
-    return city
-
-
-def clean_text(value: str) -> str:
-    """清洗 HTML 文本。"""
-
-    value = value.replace("\xa0", " ")
-    value = value.replace("\u3000", " ")
-
-    return re.sub(r"\s+", " ", value).strip()
-
-
-def is_missing(value: str) -> bool:
-    """判断天气字段是否为空。"""
-
-    value = clean_text(value)
-
-    return value in {
-        "",
-        "-",
-        "--",
-        "---",
-        "暂无",
-        "无",
-    }
-
-
-# ============================================================
-# 天气抓取
+# 天气获取
 # ============================================================
 
 class WeatherFetcher:
@@ -335,332 +434,225 @@ class WeatherFetcher:
     def __init__(
         self,
         session: requests.Session,
-        timeout: int = DEFAULT_REQUEST_TIMEOUT,
-    ) -> None:
+    ):
         self.session = session
-        self.timeout = timeout
 
-    def fetch_weather_data(
+    def get_weather(
         self,
         city: str,
-        target_date: Optional[dt.date] = None,
+        target_date: datetime_module.date,
     ) -> Optional[WeatherData]:
-        """
-        获取指定城市指定日期的天气。
+        """获取指定城市当天的天气。"""
 
-        如果 target_date 未提供，则使用当天日期。
-        """
-
-        city = city.strip()
+        city = clean_text(city)
 
         if not city:
-            logger.error("城市名称不能为空")
+            logger.error("城市名称为空")
             return None
 
-        if target_date is None:
-            target_date = dt.date.today()
-
-        normalized_target = normalize_city_name(city)
-
-        logger.info(
-            "开始获取天气：城市=%s，目标日期=%s",
-            city,
-            target_date.isoformat(),
+        # 优先使用城市专属页面。
+        url = WEATHER_CITY_URLS.get(
+            normalize_city(city)
         )
 
-        for url in WEATHER_URLS:
+        if url:
+            urls = [url]
+        else:
+            logger.warning(
+                "没有找到 %s 的专属页面配置",
+                city,
+            )
+            return None
+
+        for url in urls:
             try:
-                logger.debug("请求天气页面：%s", url)
+                logger.info(
+                    "正在获取天气：%s",
+                    url,
+                )
 
                 response = self.session.get(
                     url,
-                    timeout=self.timeout,
+                    timeout=REQUEST_TIMEOUT,
                 )
 
                 response.raise_for_status()
 
-                # 中国天气网当前页面是 UTF-8。
-                response.encoding = response.apparent_encoding or "utf-8"
+                response.encoding = (
+                    response.apparent_encoding
+                    or "utf-8"
+                )
 
                 soup = BeautifulSoup(
                     response.text,
                     "html.parser",
                 )
 
-                result = self._search_city(
+                result = self._parse_city_page(
                     soup=soup,
-                    target_city=normalized_target,
+                    city=city,
                     target_date=target_date,
                 )
 
                 if result:
                     logger.info(
-                        "成功获取天气：%s",
-                        result,
+                        "天气获取成功："
+                        "%s | %s | %s | %s",
+                        result.city,
+                        result.weather,
+                        result.temperature,
+                        result.wind,
                     )
+
                     return result
 
-            except requests.RequestException as exc:
                 logger.warning(
-                    "请求天气页面失败：%s | %s",
-                    url,
+                    "页面中没有解析到目标天气："
+                    "city=%s date=%s",
+                    city,
+                    target_date,
+                )
+
+            except requests.RequestException as exc:
+                logger.error(
+                    "天气请求失败：%s",
                     exc,
                 )
 
             except Exception:
                 logger.exception(
-                    "解析天气页面时发生异常：%s",
-                    url,
+                    "解析天气页面发生异常"
                 )
-
-        logger.error(
-            "所有天气页面都没有找到城市：%s，日期：%s",
-            city,
-            target_date,
-        )
 
         return None
 
-    def _search_city(
+    def _parse_city_page(
         self,
         soup: BeautifulSoup,
-        target_city: str,
-        target_date: dt.date,
+        city: str,
+        target_date: datetime_module.date,
     ) -> Optional[WeatherData]:
         """
-        在页面中查找目标日期对应的城市。
+        解析中国天气网城市页面。
 
-        中国天气网页面按日期组织多组 table。
-        不再简单使用 table.find_all("tr")[2:]。
+        注意：
+        中国天气网城市主页目前包含城市列表，
+        页面中的详细天气区域可能通过 iframe 加载。
+
+        因此：
+        1. 先检查页面 HTML 中的天气表格；
+        2. 再检查页面中的 iframe；
+        3. 如果找到 iframe，则继续请求 iframe；
+        4. 最后尝试从页面中的城市预报摘要读取数据。
         """
 
-        tables = soup.find_all("table")
+        # ----------------------------------------------------
+        # 方案 1：当前页面 HTML 中直接寻找天气表格
+        # ----------------------------------------------------
 
-        if not tables:
-            logger.warning("页面中没有找到 table")
-            return None
-
-        # 当前页面通常以“周X(月日)”作为日期标题。
-        target_date_text = (
-            f"({target_date.month}月{target_date.day}日)"
-        )
-
-        for table in tables:
-            rows = table.find_all("tr")
-
-            if len(rows) < 2:
-                continue
-
-            header_text = clean_text(
-                table.get_text(" ", strip=True)
-            )
-
-            # 判断这个 table 是否属于目标日期。
-            #
-            # 页面日期可能出现在表头附近，例如：
-            # 周日(8月30日)白天
-            # 周日(8月30日)夜间
-            if target_date_text not in header_text:
-                continue
-
-            result = self._search_city_in_table(
-                table=table,
-                target_city=target_city,
-                target_date=target_date,
-            )
-
-            if result:
-                return result
-
-        # 如果页面结构变化导致无法识别日期，
-        # 再使用第二套兼容解析方式。
-        logger.warning(
-            "没有通过日期表头找到数据，尝试兼容解析：%s",
-            target_city,
-        )
-
-        return self._fallback_search(
+        result = self._parse_tables(
             soup=soup,
-            target_city=target_city,
+            city=city,
             target_date=target_date,
         )
 
-    def _search_city_in_table(
-        self,
-        table,
-        target_city: str,
-        target_date: dt.date,
-    ) -> Optional[WeatherData]:
-        """在一个日期对应的表格中搜索城市。"""
+        if result:
+            return result
 
-        rows = table.find_all("tr")
+        # ----------------------------------------------------
+        # 方案 2：寻找 iframe
+        # ----------------------------------------------------
 
-        for row in rows:
-            cells = row.find_all("td")
+        iframe_urls = []
 
-            # 当前中国天气网文字版表格：
-            #
-            # 省/城市
-            # 城市
-            # 白天天气
-            # 白天风力
-            # 最高气温
-            # 夜间天气
-            # 夜间风力
-            # 最低气温
-            #
-            # 最后还可能存在“详情”单元格。
-            if len(cells) < 8:
+        for iframe in soup.find_all("iframe"):
+            src = (
+                iframe.get("src")
+                or iframe.get("data-src")
+                or ""
+            ).strip()
+
+            if not src:
                 continue
 
-            values = [
-                clean_text(cell.get_text(" ", strip=True))
-                for cell in cells
-            ]
+            if src.startswith("//"):
+                src = "https:" + src
 
-            # 去掉最后的“详情”字段。
-            if values and values[-1] == "详情":
-                values = values[:-1]
-
-            if len(values) < 7:
-                continue
-
-            # 正常情况下：
-            # [省, 城市, 白天天气, 白天风力,
-            #  最高温, 夜间天气, 夜间风力, 最低温]
-            city_candidates = values[:2]
-
-            if not any(
-                self._city_matches(
-                    candidate,
-                    target_city,
+            elif src.startswith("/"):
+                src = (
+                    "https://www.weather.com.cn"
+                    + src
                 )
-                for candidate in city_candidates
-            ):
+
+            elif src.startswith("http://"):
+                src = "https://" + src[len("http://"):]
+
+            elif not src.startswith("http"):
                 continue
 
-            return self._build_weather_data(
-                values=values,
-                target_date=target_date,
-            )
+            iframe_urls.append(src)
 
-        return None
+        for iframe_url in iframe_urls:
+            try:
+                logger.debug(
+                    "请求天气 iframe：%s",
+                    iframe_url,
+                )
 
-    @staticmethod
-    def _city_matches(
-        actual: str,
-        target: str,
-    ) -> bool:
-        """判断城市名称是否匹配。"""
+                response = self.session.get(
+                    iframe_url,
+                    timeout=REQUEST_TIMEOUT,
+                )
 
-        actual_normalized = normalize_city_name(actual)
-        target_normalized = normalize_city_name(target)
+                response.raise_for_status()
 
-        return (
-            actual_normalized == target_normalized
-            or actual_normalized.endswith(target_normalized)
-            or target_normalized.endswith(actual_normalized)
-        )
+                response.encoding = (
+                    response.apparent_encoding
+                    or "utf-8"
+                )
 
-    def _build_weather_data(
-        self,
-        values,
-        target_date: dt.date,
-    ) -> WeatherData:
-        """根据天气表格字段构建 WeatherData。"""
+                iframe_soup = BeautifulSoup(
+                    response.text,
+                    "html.parser",
+                )
 
-        # 通常情况下 values 为：
+                result = self._parse_tables(
+                    soup=iframe_soup,
+                    city=city,
+                    target_date=target_date,
+                )
+
+                if result:
+                    return result
+
+            except requests.RequestException as exc:
+                logger.debug(
+                    "iframe 请求失败：%s",
+                    exc,
+                )
+
+        # ----------------------------------------------------
+        # 方案 3：从页面文本中的城市摘要读取
         #
-        # 0 省
-        # 1 城市
-        # 2 白天天气
-        # 3 白天风力
-        # 4 最高温
-        # 5 夜间天气
-        # 6 夜间风力
-        # 7 最低温
+        # 这个方案主要用于页面结构发生变化时，
+        # 至少能够获得城市、最高温、最低温。
+        # ----------------------------------------------------
 
-        city_name = values[1]
-
-        day_weather = values[2] if len(values) > 2 else "-"
-        day_wind = values[3] if len(values) > 3 else "-"
-        high_temp = values[4] if len(values) > 4 else "-"
-
-        night_weather = values[5] if len(values) > 5 else "-"
-        night_wind = values[6] if len(values) > 6 else "-"
-        low_temp = values[7] if len(values) > 7 else "-"
-
-        # 天气：
-        # 优先白天，白天无数据则使用夜间。
-        if not is_missing(day_weather):
-            weather = day_weather
-        elif not is_missing(night_weather):
-            weather = night_weather
-        else:
-            weather = "天气数据缺失"
-
-        # 温度。
-        high_temp = self._clean_temperature(high_temp)
-        low_temp = self._clean_temperature(low_temp)
-
-        if (
-            not is_missing(high_temp)
-            and not is_missing(low_temp)
-        ):
-            temperature = f"{low_temp}~{high_temp}℃"
-
-        elif not is_missing(low_temp):
-            temperature = f"{low_temp}℃"
-
-        elif not is_missing(high_temp):
-            temperature = f"{high_temp}℃"
-
-        else:
-            temperature = "温度数据缺失"
-
-        # 风力。
-        if not is_missing(day_wind):
-            wind = day_wind
-        elif not is_missing(night_wind):
-            wind = night_wind
-        else:
-            wind = "风力数据缺失"
-
-        return WeatherData(
-            city=city_name,
-            temperature=temperature,
-            weather=weather,
-            wind=wind,
-            date=target_date,
+        result = self._parse_summary(
+            soup=soup,
+            city=city,
+            target_date=target_date,
         )
 
-    @staticmethod
-    def _clean_temperature(value: str) -> str:
-        """清洗温度数据。"""
+        return result
 
-        value = clean_text(value)
-
-        value = value.replace("℃", "")
-        value = value.replace("°C", "")
-        value = value.replace("°", "")
-
-        return value
-
-    def _fallback_search(
+    def _parse_tables(
         self,
         soup: BeautifulSoup,
-        target_city: str,
-        target_date: dt.date,
+        city: str,
+        target_date: datetime_module.date,
     ) -> Optional[WeatherData]:
-        """
-        兼容解析。
-
-        如果页面结构变化导致无法识别日期，
-        尝试从所有表格中寻找城市。
-
-        注意：
-        这只是兜底方案，优先使用日期匹配。
-        """
+        """解析天气表格。"""
 
         tables = soup.find_all("table")
 
@@ -670,462 +662,632 @@ class WeatherFetcher:
             for row in rows:
                 cells = row.find_all("td")
 
-                if len(cells) < 8:
+                if len(cells) < 7:
                     continue
 
                 values = [
-                    clean_text(cell.get_text(" ", strip=True))
+                    clean_text(
+                        cell.get_text(
+                            " ",
+                            strip=True,
+                        )
+                    )
                     for cell in cells
                 ]
 
+                # 去除详情列
                 if values and values[-1] == "详情":
                     values = values[:-1]
 
                 if len(values) < 7:
                     continue
 
-                if not any(
-                    self._city_matches(
-                        candidate,
-                        target_city,
-                    )
-                    for candidate in values[:2]
-                ):
-                    continue
+                # ------------------------------------------------
+                # 情况 A：
+                #
+                # 城市
+                # 白天天气
+                # 白天风力
+                # 最高温
+                # 夜间天气
+                # 夜间风力
+                # 最低温
+                #
+                # ------------------------------------------------
 
-                logger.warning(
-                    "使用兼容解析获取 %s，"
-                    "请注意日期结构可能发生变化。",
-                    target_city,
+                if len(values) >= 7:
+                    city_index = None
+
+                    # 城市通常在前两个字段之一。
+                    for index in range(
+                        min(2, len(values))
+                    ):
+                        if city_equal(
+                            values[index],
+                            city,
+                        ):
+                            city_index = index
+                            break
+
+                    if city_index is None:
+                        continue
+
+                    # 城市之后至少还需要 6 个字段。
+                    if (
+                        len(values)
+                        < city_index + 7
+                    ):
+                        continue
+
+                    data = values[
+                        city_index:
+                    ]
+
+                    actual_city = data[0]
+
+                    day_weather = (
+                        data[1]
+                        if len(data) > 1
+                        else "-"
+                    )
+
+                    wind_day = (
+                        data[2]
+                        if len(data) > 2
+                        else "-"
+                    )
+
+                    high = (
+                        data[3]
+                        if len(data) > 3
+                        else "-"
+                    )
+
+                    night_weather = (
+                        data[4]
+                        if len(data) > 4
+                        else "-"
+                    )
+
+                    wind_night = (
+                        data[5]
+                        if len(data) > 5
+                        else "-"
+                    )
+
+                    low = (
+                        data[6]
+                        if len(data) > 6
+                        else "-"
+                    )
+
+                    if day_weather in (
+                        "",
+                        "-",
+                        "--",
+                    ):
+                        weather = night_weather
+                    else:
+                        weather = day_weather
+
+                    if weather in (
+                        "",
+                        "-",
+                        "--",
+                    ):
+                        weather = "暂无"
+
+                    return WeatherData(
+                        city=actual_city,
+                        date=target_date,
+                        weather=weather,
+                        high_temperature=(
+                            clean_temperature(high)
+                        ),
+                        low_temperature=(
+                            clean_temperature(low)
+                        ),
+                        wind_day=wind_day or "-",
+                        wind_night=wind_night or "-",
+                    )
+
+        return None
+
+    def _parse_summary(
+        self,
+        soup: BeautifulSoup,
+        city: str,
+        target_date: datetime_module.date,
+    ) -> Optional[WeatherData]:
+        """
+        从城市页面的摘要区域获取最高/最低温。
+
+        中国天气网当前吉安页面会展示：
+
+            吉安
+            25℃/33℃
+
+        这能作为表格解析失败时的兜底。
+        """
+
+        city_link = None
+
+        for link in soup.find_all("a"):
+            text = clean_text(
+                link.get_text(
+                    " ",
+                    strip=True,
+                )
+            )
+
+            if city_equal(text, city):
+                city_link = link
+                break
+
+        if city_link is None:
+            return None
+
+        # 城市链接后面通常紧跟温度文本。
+        parent = city_link.parent
+
+        if parent:
+            text = clean_text(
+                parent.get_text(
+                    " ",
+                    strip=True,
+                )
+            )
+
+            result = self._extract_temperature_pair(
+                text
+            )
+
+            if result:
+                low, high = result
+
+                return WeatherData(
+                    city=city,
+                    date=target_date,
+                    weather="暂无",
+                    high_temperature=high,
+                    low_temperature=low,
+                    wind_day="-",
+                    wind_night="-",
                 )
 
-                return self._build_weather_data(
-                    values=values,
-                    target_date=target_date,
+        # 如果父节点没有温度，再检查附近文本。
+        for element in (
+            city_link.find_next(
+                string=True
+            ),
+            city_link.find_next(
+                "li"
+            ),
+            city_link.find_parent("li"),
+        ):
+            if not element:
+                continue
+
+            text = clean_text(
+                element.get_text(
+                    " ",
+                    strip=True,
+                )
+                if hasattr(
+                    element,
+                    "get_text",
+                )
+                else str(element)
+            )
+
+            result = self._extract_temperature_pair(
+                text
+            )
+
+            if result:
+                low, high = result
+
+                return WeatherData(
+                    city=city,
+                    date=target_date,
+                    weather="暂无",
+                    high_temperature=high,
+                    low_temperature=low,
+                    wind_day="-",
+                    wind_night="-",
                 )
 
         return None
 
-
-# ============================================================
-# 微信 API
-# ============================================================
-
-class WeChatAPI:
-    """微信公众号 API 封装。"""
-
-    _token_cache: Optional[str] = None
-    _token_expires_at: Optional[dt.datetime] = None
-    _token_lock = threading.Lock()
-
-    def __init__(
-        self,
-        config: Config,
-        session: requests.Session,
-    ) -> None:
-        self.config = config
-        self.session = session
-
-    def get_access_token(self) -> Optional[str]:
+    @staticmethod
+    def _extract_temperature_pair(
+        text: str,
+    ) -> Optional[tuple[str, str]]:
         """
-        获取 access_token。
-
-        自动缓存 access_token，避免每次运行都重复请求。
+        解析：
+            25℃/33℃
+            25°C/33°C
         """
 
-        now = dt.datetime.now(dt.timezone.utc)
-
-        with self._token_lock:
-            if (
-                self._token_cache
-                and self._token_expires_at
-                and now < self._token_expires_at
-            ):
-                logger.debug("使用缓存中的 access_token")
-                return self._token_cache
-
-            logger.info("正在获取新的微信 access_token...")
-
-            params = {
-                "grant_type": "client_credential",
-                "appid": self.config.app_id,
-                "secret": self.config.app_secret,
-            }
-
-            try:
-                response = self.session.get(
-                    WECHAT_TOKEN_URL,
-                    params=params,
-                    timeout=self.config.request_timeout,
-                )
-
-                response.raise_for_status()
-
-                data = response.json()
-
-            except requests.RequestException as exc:
-                logger.error(
-                    "请求微信 access_token 接口失败：%s",
-                    exc,
-                )
-                return None
-
-            except ValueError as exc:
-                logger.error(
-                    "微信 access_token 返回的不是有效 JSON：%s",
-                    exc,
-                )
-                return None
-
-            access_token = data.get("access_token")
-
-            if not access_token:
-                logger.error(
-                    "获取 access_token 失败：errcode=%s, errmsg=%s",
-                    data.get("errcode"),
-                    data.get("errmsg"),
-                )
-                return None
-
-            expires_in = int(data.get("expires_in", 7200))
-
-            # 提前 5 分钟过期，避免临界时间请求失败。
-            cache_seconds = max(expires_in - 300, 60)
-
-            self._token_cache = access_token
-            self._token_expires_at = (
-                now + dt.timedelta(seconds=cache_seconds)
-            )
-
-            logger.info("access_token 获取成功")
-
-            return access_token
-
-    def send_weather_message(
-        self,
-        access_token: str,
-        weather_data: WeatherData,
-        daily_note: str,
-    ) -> bool:
-        """发送天气模板消息。"""
-
-        if not access_token:
-            logger.error("access_token 为空")
-            return False
-
-        message_data = self._build_message_data(
-            weather_data=weather_data,
-            daily_note=daily_note,
+        match = re.search(
+            r"(-?\d+(?:\.\d+)?)"
+            r"\s*[℃°]?\s*/\s*"
+            r"(-?\d+(?:\.\d+)?)"
+            r"\s*[℃°]?",
+            text,
         )
 
-        params = {
-            "access_token": access_token,
-        }
+        if not match:
+            return None
 
-        try:
-            response = self.session.post(
-                WECHAT_TEMPLATE_SEND_URL,
-                params=params,
-                json=message_data,
-                timeout=self.config.request_timeout,
-            )
+        low = match.group(1)
+        high = match.group(2)
 
-            response.raise_for_status()
-
-            result = response.json()
-
-        except requests.RequestException as exc:
-            logger.error(
-                "发送微信模板消息请求失败：%s",
-                exc,
-            )
-            return False
-
-        except ValueError as exc:
-            logger.error(
-                "微信发送接口返回的不是有效 JSON：%s",
-                exc,
-            )
-            return False
-
-        errcode = result.get("errcode")
-
-        if errcode == 0:
-            logger.info("微信天气消息发送成功")
-            return True
-
-        logger.error(
-            "微信天气消息发送失败：errcode=%s, errmsg=%s, result=%s",
-            errcode,
-            result.get("errmsg"),
-            result,
-        )
-
-        # access_token 失效。
-        # 清除缓存，下次重新获取。
-        if errcode in {40001, 40014, 42001}:
-            logger.warning(
-                "检测到 access_token 可能失效，清除 Token 缓存"
-            )
-
-            self.clear_token_cache()
-
-        return False
-
-    def _build_message_data(
-        self,
-        weather_data: WeatherData,
-        daily_note: str,
-    ) -> Dict[str, Any]:
-        """构建微信模板消息 JSON。"""
-
-        today_str = weather_data.date.strftime(
-            "%Y年%m月%d日"
-        )
-
-        return {
-            "touser": self.config.open_id,
-            "template_id": self.config.template_id,
-
-            # 用户点击模板消息后的跳转地址。
-            "url": DEFAULT_WEATHER_URL,
-
-            "data": {
-                "date": {
-                    "value": today_str,
-                    "color": "#173177",
-                },
-                "region": {
-                    "value": weather_data.city,
-                    "color": "#173177",
-                },
-                "weather": {
-                    "value": weather_data.weather,
-                    "color": "#173177",
-                },
-                "temp": {
-                    "value": weather_data.temperature,
-                    "color": "#FF0000",
-                },
-                "wind_dir": {
-                    "value": weather_data.wind,
-                    "color": "#173177",
-                },
-                "today_note": {
-                    "value": daily_note,
-                    "color": "#FF00FF",
-                },
-            },
-        }
-
-    @classmethod
-    def clear_token_cache(cls) -> None:
-        """清除 Token 缓存。"""
-
-        with cls._token_lock:
-            cls._token_cache = None
-            cls._token_expires_at = None
+        return low, high
 
 
 # ============================================================
 # 每日寄语
 # ============================================================
 
-class DailyInspiration:
-    """每日寄语获取器。"""
+class InspirationService:
+    """每日寄语服务。"""
 
     def __init__(
         self,
         session: requests.Session,
-        timeout: int = DEFAULT_NOTE_TIMEOUT,
-    ) -> None:
+    ):
         self.session = session
-        self.timeout = timeout
 
-    def get_daily_inspiration(self) -> str:
-        """获取每日寄语，失败时使用备用内容。"""
+    def get(self) -> str:
+        """获取每日寄语。"""
 
         try:
             response = self.session.get(
                 INSPIRATION_URL,
-                timeout=self.timeout,
+                timeout=INSPIRATION_TIMEOUT,
             )
 
             response.raise_for_status()
 
-            data = response.json()
+            data: Any = response.json()
+
+            if not isinstance(data, dict):
+                return DEFAULT_INSPIRATION
+
+            return_obj = data.get(
+                "returnObj"
+            )
+
+            if (
+                isinstance(
+                    return_obj,
+                    list,
+                )
+                and return_obj
+            ):
+                note = return_obj[0]
+
+                if (
+                    isinstance(note, str)
+                    and note.strip()
+                ):
+                    return clean_text(note)
 
         except requests.RequestException as exc:
             logger.warning(
-                "获取每日寄语请求失败：%s",
+                "每日寄语请求失败：%s",
                 exc,
             )
-            return DEFAULT_NOTE
 
         except ValueError as exc:
             logger.warning(
-                "每日寄语接口返回无效 JSON：%s",
+                "每日寄语 JSON 解析失败：%s",
                 exc,
             )
-            return DEFAULT_NOTE
 
-        try:
-            return self._extract_note(data)
-
-        except (KeyError, IndexError, TypeError, AttributeError):
-            logger.warning(
-                "每日寄语接口数据结构异常：%s",
-                data,
+        except Exception:
+            logger.exception(
+                "每日寄语解析失败"
             )
-            return DEFAULT_NOTE
 
-    @staticmethod
-    def _extract_note(data: Any) -> str:
-        """从 API 返回值中提取寄语。"""
-
-        if not isinstance(data, dict):
-            return DEFAULT_NOTE
-
-        return_obj = data.get("returnObj")
-
-        if isinstance(return_obj, list) and return_obj:
-            note = return_obj[0]
-
-            if isinstance(note, str) and note.strip():
-                return clean_text(note)
-
-        return DEFAULT_NOTE
+        return DEFAULT_INSPIRATION
 
 
 # ============================================================
-# 主控制器
+# 微信公众号
 # ============================================================
 
-class WeatherReporter:
-    """天气推送主控制器。"""
+class WeChatService:
+    """微信公众号服务。"""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(
+        self,
+        config: Config,
+        session: requests.Session,
+    ):
         self.config = config
+        self.session = session
 
-        self.session = create_session()
+    def get_access_token(self) -> str:
+        """获取 access_token。"""
 
-        self.weather_fetcher = WeatherFetcher(
-            session=self.session,
-            timeout=config.request_timeout,
+        logger.info(
+            "正在获取微信 access_token..."
         )
 
-        self.wechat_api = WeChatAPI(
-            config=config,
-            session=self.session,
+        response = self.session.get(
+            WECHAT_TOKEN_URL,
+            params={
+                "grant_type": "client_credential",
+                "appid": self.config.app_id,
+                "secret": self.config.app_secret,
+            },
+            timeout=REQUEST_TIMEOUT,
         )
 
-        self.daily_inspiration = DailyInspiration(
-            session=self.session,
-            timeout=config.note_timeout,
+        response.raise_for_status()
+
+        data = response.json()
+
+        access_token = data.get(
+            "access_token"
         )
 
-    def report_weather(self, city: str) -> bool:
-        """执行完整天气推送流程。"""
+        if access_token:
+            logger.info(
+                "access_token 获取成功"
+            )
 
-        city = city.strip()
+            return access_token
 
-        if not city:
-            logger.error("城市不能为空")
-            return False
+        raise RuntimeError(
+            "获取微信 access_token 失败："
+            f"errcode={data.get('errcode')} "
+            f"errmsg={data.get('errmsg')}"
+        )
 
-        target_date = get_today(self.config.timezone)
+    def send_weather(
+        self,
+        weather: WeatherData,
+        note: str,
+    ) -> bool:
+        """发送天气模板消息。"""
 
-        logger.info("=" * 60)
-        logger.info("开始天气推送")
-        logger.info("城市：%s", city)
-        logger.info("日期：%s", target_date)
-        logger.info("时区：%s", self.config.timezone)
-        logger.info("=" * 60)
+        access_token = (
+            self.get_access_token()
+        )
 
         # ----------------------------------------------------
-        # 1. 获取天气
+        # 模板字段
         # ----------------------------------------------------
 
-        weather_data = self.weather_fetcher.fetch_weather_data(
+        message_data: Dict[str, Any] = {
+            self.config.date_field: {
+                "value": weather.date.strftime(
+                    "%Y年%m月%d日"
+                ),
+                "color": "#173177",
+            },
+
+            self.config.region_field: {
+                "value": weather.city,
+                "color": "#173177",
+            },
+
+            self.config.weather_field: {
+                "value": weather.weather,
+                "color": "#173177",
+            },
+
+            self.config.temp_field: {
+                "value": weather.temperature,
+                "color": "#FF0000",
+            },
+
+            self.config.wind_field: {
+                "value": weather.wind,
+                "color": "#173177",
+            },
+
+            self.config.note_field: {
+                "value": note,
+                "color": "#FF00FF",
+            },
+        }
+
+        payload = {
+            "touser": self.config.open_id,
+
+            "template_id": (
+                self.config.template_id
+            ),
+
+            "url": (
+                "https://www.weather.com.cn/"
+            ),
+
+            "data": message_data,
+        }
+
+        logger.info(
+            "正在发送微信天气消息..."
+        )
+
+        response = self.session.post(
+            WECHAT_TEMPLATE_SEND_URL,
+            params={
+                "access_token": access_token
+            },
+            json=payload,
+            timeout=REQUEST_TIMEOUT,
+        )
+
+        response.raise_for_status()
+
+        result = response.json()
+
+        errcode = result.get(
+            "errcode"
+        )
+
+        if errcode == 0:
+            logger.info(
+                "微信天气消息发送成功"
+            )
+            return True
+
+        # 不打印 AppSecret。
+        logger.error(
+            "微信消息发送失败："
+            "errcode=%s, errmsg=%s",
+            errcode,
+            result.get("errmsg"),
+        )
+
+        raise RuntimeError(
+            "微信消息发送失败："
+            f"errcode={errcode}, "
+            f"errmsg={result.get('errmsg')}"
+        )
+
+
+# ============================================================
+# 主程序
+# ============================================================
+
+def run(
+    config: Config,
+    city: str,
+) -> bool:
+    """运行完整推送流程。"""
+
+    target_date = get_today(
+        config.timezone
+    )
+
+    logger.info(
+        "========================================"
+    )
+
+    logger.info(
+        "%s 开始",
+        APP_NAME,
+    )
+
+    logger.info(
+        "城市：%s",
+        city,
+    )
+
+    logger.info(
+        "日期：%s",
+        target_date.strftime(
+            "%Y-%m-%d"
+        ),
+    )
+
+    logger.info(
+        "时区：%s",
+        config.timezone,
+    )
+
+    logger.info(
+        "========================================"
+    )
+
+    session = create_session()
+
+    try:
+        # ----------------------------------------------------
+        # 1. 天气
+        # ----------------------------------------------------
+
+        weather = WeatherFetcher(
+            session
+        ).get_weather(
             city=city,
             target_date=target_date,
         )
 
-        if weather_data is None:
-            logger.error("天气数据获取失败")
-            return False
+        if weather is None:
+            raise RuntimeError(
+                f"没有获取到 {city} 的天气数据"
+            )
 
         logger.info(
-            "天气：城市=%s，日期=%s，天气=%s，温度=%s，风力=%s",
-            weather_data.city,
-            weather_data.date,
-            weather_data.weather,
-            weather_data.temperature,
-            weather_data.wind,
+            "天气：%s",
+            weather.weather,
+        )
+
+        logger.info(
+            "温度：%s",
+            weather.temperature,
+        )
+
+        logger.info(
+            "风力：%s",
+            weather.wind,
         )
 
         # ----------------------------------------------------
-        # 2. 获取微信 Token
+        # 2. 每日寄语
         # ----------------------------------------------------
 
-        access_token = self.wechat_api.get_access_token()
+        note = InspirationService(
+            session
+        ).get()
 
-        if not access_token:
-            logger.error("获取微信 access_token 失败")
-            return False
-
-        # ----------------------------------------------------
-        # 3. 获取每日寄语
-        # ----------------------------------------------------
-
-        daily_note = (
-            self.daily_inspiration.get_daily_inspiration()
+        logger.info(
+            "每日寄语：%s",
+            note,
         )
 
-        logger.info("每日寄语：%s", daily_note)
-
         # ----------------------------------------------------
-        # 4. 发送微信
+        # 3. 微信推送
         # ----------------------------------------------------
 
-        success = self.wechat_api.send_weather_message(
-            access_token=access_token,
-            weather_data=weather_data,
-            daily_note=daily_note,
+        WeChatService(
+            config=config,
+            session=session,
+        ).send_weather(
+            weather=weather,
+            note=note,
         )
 
-        if success:
-            logger.info("=" * 60)
-            logger.info("天气推送完成")
-            logger.info("=" * 60)
-        else:
-            logger.error("=" * 60)
-            logger.error("天气推送失败")
-            logger.error("=" * 60)
+        logger.info(
+            "========================================"
+        )
 
-        return success
+        logger.info(
+            "天气推送全部完成"
+        )
 
-    def close(self) -> None:
-        """关闭 HTTP Session。"""
+        logger.info(
+            "========================================"
+        )
 
-        self.session.close()
+        return True
+
+    finally:
+        session.close()
 
 
 # ============================================================
 # 命令行
 # ============================================================
 
-def parse_args() -> argparse.Namespace:
-    """解析命令行参数。"""
+def main() -> int:
+    """程序入口。"""
 
     parser = argparse.ArgumentParser(
-        description="微信公众号天气推送服务"
+        description="微信公众号天气推送"
     )
 
     parser.add_argument(
         "--city",
         default=None,
-        help="城市名称，例如：吉安、北京、上海",
+        help="城市名称，例如：吉安",
     )
 
     parser.add_argument(
@@ -1134,51 +1296,74 @@ def parse_args() -> argparse.Namespace:
         help="开启 DEBUG 日志",
     )
 
-    return parser.parse_args()
-
-
-# ============================================================
-# main
-# ============================================================
-
-def main() -> int:
-    """程序入口。"""
-
-    args = parse_args()
+    args = parser.parse_args()
 
     if args.debug:
-        logger.setLevel(logging.DEBUG)
+        logger.setLevel(
+            logging.DEBUG
+        )
+
+    # --------------------------------------------------------
+    # 读取配置
+    # --------------------------------------------------------
+
+    config = Config.from_environment()
 
     try:
-        config = Config.from_env()
-
         config.validate()
 
-    except RuntimeError as exc:
-        logger.error("%s", exc)
+    except ValueError as exc:
+        logger.error(
+            "%s",
+            exc,
+        )
         return 1
 
-    city = args.city or config.city
+    city = (
+        args.city
+        or config.city
+    ).strip()
 
-    reporter = WeatherReporter(config)
+    if not city:
+        logger.error(
+            "城市不能为空"
+        )
+        return 1
+
+    # --------------------------------------------------------
+    # 执行
+    # --------------------------------------------------------
 
     try:
-        success = reporter.report_weather(city)
+        success = run(
+            config=config,
+            city=city,
+        )
 
         return 0 if success else 1
 
-    except KeyboardInterrupt:
-        logger.warning("程序被用户中断")
-        return 130
+    except requests.RequestException as exc:
+        logger.error(
+            "网络请求失败：%s",
+            exc,
+        )
 
-    except Exception:
-        logger.exception("程序发生未处理异常")
         return 1
 
-    finally:
-        reporter.close()
+    except Exception as exc:
+        logger.error(
+            "程序运行失败：%s",
+            exc,
+        )
+
+        logger.debug(
+            "完整异常：",
+            exc_info=True,
+        )
+
+        return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
 ```
