@@ -17,38 +17,38 @@ from urllib3.util.retry import Retry
 
 
 # ============================================================
-# 配置
+# 常量定义
 # ============================================================
 
-# 中国天气网天气页面
 WEATHER_URLS = [
-    "https://www.weather.com.cn/textFC/hb.shtml",   # 华北
-    "https://www.weather.com.cn/textFC/db.shtml",   # 东北
-    "https://www.weather.com.cn/textFC/hd.shtml",   # 华东
-    "https://www.weather.com.cn/textFC/hz.shtml",   # 华中
-    "https://www.weather.com.cn/textFC/hn.shtml",   # 华南
-    "https://www.weather.com.cn/textFC/xb.shtml",   # 西北
-    "https://www.weather.com.cn/textFC/xn.shtml",   # 西南
+    "http://www.weather.com.cn/textFC/hb.shtml",   # 华北
+    "http://www.weather.com.cn/textFC/db.shtml",   # 东北
+    "http://www.weather.com.cn/textFC/hd.shtml",   # 华东
+    "http://www.weather.com.cn/textFC/hz.shtml",   # 华中
+    "http://www.weather.com.cn/textFC/hn.shtml",   # 华南
+    "http://www.weather.com.cn/textFC/xb.shtml",   # 西北
+    "http://www.weather.com.cn/textFC/xn.shtml",   # 西南
 ]
 
-
-# 默认城市
-CITY = os.environ.get("CITY", "吉安").strip()
-
-
-# 微信公众号配置
+# 从环境变量获取配置
 APP_ID = os.environ.get("APP_ID", "").strip()
 APP_SECRET = os.environ.get("APP_SECRET", "").strip()
 OPEN_ID = os.environ.get("OPEN_ID", "").strip()
 WEATHER_TEMPLATE_ID = os.environ.get("TEMPLATE_ID", "").strip()
 
+# 城市，GitHub Actions 中可以用 CITY 覆盖
+CITY = os.environ.get("CITY", "吉安").strip() or "吉安"
 
-# 中国时区
+# 中国北京时间
 TIMEZONE = "Asia/Shanghai"
 
-
 # 请求超时时间
-REQUEST_TIMEOUT = 15
+WEATHER_TIMEOUT = 10
+WECHAT_TIMEOUT = 10
+INSPIRATION_TIMEOUT = 5
+
+# 每日寄语备用内容
+DEFAULT_INSPIRATION = "愿你的一天充满阳光和微笑！"
 
 
 # ============================================================
@@ -56,12 +56,15 @@ REQUEST_TIMEOUT = 15
 # ============================================================
 
 def log(message: str) -> None:
-    """统一输出日志"""
+    """统一输出带北京时间的日志"""
+
     now = datetime.datetime.now(
         ZoneInfo(TIMEZONE)
-    ).strftime("%Y-%m-%d %H:%M:%S")
+    )
 
-    print(f"[{now}] {message}")
+    print(
+        f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] {message}"
+    )
 
 
 # ============================================================
@@ -77,7 +80,7 @@ def create_session() -> requests.Session:
         total=3,
         connect=3,
         read=3,
-        backoff_factor=1,
+        backoff_factor=0.5,
         status_forcelist=[
             429,
             500,
@@ -85,10 +88,11 @@ def create_session() -> requests.Session:
             503,
             504,
         ],
-        allowed_methods=[
+        allowed_methods=frozenset([
             "GET",
             "POST",
-        ],
+        ]),
+        raise_on_status=False,
     )
 
     adapter = HTTPAdapter(
@@ -119,6 +123,27 @@ def create_session() -> requests.Session:
 
 
 # ============================================================
+# 城市名称处理
+# ============================================================
+
+def normalize_city_name(city: str) -> str:
+    """
+    标准化城市名称。
+
+    例如：
+    吉安   -> 吉安
+    吉安市 -> 吉安
+    """
+
+    city = city.strip()
+
+    if city.endswith("市"):
+        city = city[:-1]
+
+    return city
+
+
+# ============================================================
 # 天气数据获取
 # ============================================================
 
@@ -139,33 +164,33 @@ class WeatherFetcher:
             city: 城市名称
 
         Returns:
-            元组：
-            (城市名, 温度范围, 天气类型, 风向风力)
-
+            元组 (城市名, 温度范围, 天气类型, 风向风力)
             如果未找到则返回 None
         """
 
-        log(f"开始获取 {city} 的天气信息...")
+        target_city = normalize_city_name(city)
+
+        log(
+            f"开始获取 {city} 的天气信息..."
+        )
 
         for url in WEATHER_URLS:
 
             try:
-                log(f"正在访问天气网站：{url}")
+
+                log(
+                    f"正在请求天气数据：{url}"
+                )
 
                 response = self.session.get(
                     url,
-                    timeout=REQUEST_TIMEOUT
+                    timeout=WEATHER_TIMEOUT
                 )
 
                 response.raise_for_status()
 
-                # 中国天气网部分页面可能使用 GBK
-                if response.apparent_encoding:
-                    response.encoding = (
-                        response.apparent_encoding
-                    )
-                else:
-                    response.encoding = "utf-8"
+                # 保留原程序的 UTF-8 处理方式
+                response.encoding = "utf-8"
 
                 soup = BeautifulSoup(
                     response.text,
@@ -178,32 +203,42 @@ class WeatherFetcher:
                 )
 
                 if not div_con_midtab:
+
                     log(
                         f"页面没有找到 conMidtab：{url}"
                     )
+
                     continue
 
+                # 在找到的区域内搜索城市
                 result = self._search_city_in_tables(
                     div_con_midtab,
-                    city
+                    target_city
                 )
 
                 if result:
+
                     log(
-                        f"天气获取成功：{result}"
+                        f"天气信息获取成功：{result}"
                     )
 
                     return result
 
             except requests.RequestException as e:
+
                 log(
                     f"请求天气数据失败 {url}: {e}"
                 )
 
+                continue
+
             except Exception as e:
+
                 log(
                     f"解析天气数据失败 {url}: {e}"
                 )
+
+                continue
 
         log(
             f"未找到城市 '{city}' 的天气信息"
@@ -211,12 +246,12 @@ class WeatherFetcher:
 
         return None
 
+    @staticmethod
     def _search_city_in_tables(
-        self,
         div_con_midtab,
         target_city: str
     ) -> Optional[Tuple[str, str, str, str]]:
-        """在表格中搜索指定城市"""
+        """在表格中搜索特定城市的天气信息"""
 
         tables = div_con_midtab.find_all(
             "table"
@@ -224,10 +259,8 @@ class WeatherFetcher:
 
         for table in tables:
 
-            rows = table.find_all("tr")
-
             # 保留你原来的跳过表头逻辑
-            rows = rows[2:]
+            rows = table.find_all("tr")[2:]
 
             for row in rows:
 
@@ -236,17 +269,24 @@ class WeatherFetcher:
                 if len(cells) < 8:
                     continue
 
+                # 获取城市名
                 city_cell = cells[-8]
 
                 city_name = city_cell.get_text(
                     strip=True
                 )
 
-                if city_name == target_city:
+                if (
+                    normalize_city_name(city_name)
+                    == target_city
+                ):
 
-                    return self._extract_weather_data(
-                        cells,
-                        city_name
+                    return (
+                        WeatherFetcher
+                        ._extract_weather_data(
+                            cells,
+                            city_name
+                        )
                     )
 
         return None
@@ -258,6 +298,7 @@ class WeatherFetcher:
     ) -> Tuple[str, str, str, str]:
         """从表格单元格中提取天气数据"""
 
+        # 提取各个数据字段
         high_temp = cells[-5].get_text(
             strip=True
         )
@@ -283,67 +324,80 @@ class WeatherFetcher:
         )
 
         # ----------------------------------------------------
-        # 温度
+        # 处理温度
         # ----------------------------------------------------
 
         if (
-            high_temp != "-"
-            and low_temp != "-"
+            high_temp not in ("", "-")
+            and low_temp not in ("", "-")
         ):
+
             temperature = (
                 f"{low_temp}~{high_temp}°C"
             )
 
-        elif low_temp != "-":
+        elif low_temp not in ("", "-"):
+
             temperature = (
                 f"{low_temp}°C"
             )
 
-        elif high_temp != "-":
+        elif high_temp not in ("", "-"):
+
             temperature = (
                 f"{high_temp}°C"
             )
 
         else:
+
             temperature = "温度数据缺失"
 
         # ----------------------------------------------------
-        # 天气
+        # 处理天气类型
         # ----------------------------------------------------
 
-        weather_type = weather_day
-
-        if weather_type in (
+        if weather_day not in (
             "",
             "-",
             "--"
         ):
+
+            weather_type = weather_day
+
+        elif weather_night not in (
+            "",
+            "-",
+            "--"
+        ):
+
             weather_type = weather_night
 
-        if weather_type in (
-            "",
-            "-",
-            "--"
-        ):
+        else:
+
             weather_type = "天气数据缺失"
 
         # ----------------------------------------------------
-        # 风向风力
+        # 处理风向风力
         # ----------------------------------------------------
 
-        if wind_day and wind_day not in (
+        if wind_day not in (
+            "",
             "-",
             "--"
         ):
+
             wind = wind_day
 
-        elif wind_night and wind_night not in (
+        elif wind_night not in (
+            "",
             "-",
             "--"
         ):
+
             wind = wind_night
 
         else:
+
             wind = "风力数据缺失"
 
         return (
@@ -368,13 +422,15 @@ class WeChatAPI:
         self
     ) -> Optional[str]:
         """
-        获取微信公众号 access_token
+        获取微信 access_token
 
         Returns:
-            access_token
+            access_token 字符串
+            失败返回 None
         """
 
         if not APP_ID or not APP_SECRET:
+
             log(
                 "错误：APP_ID 或 APP_SECRET 未配置"
             )
@@ -401,7 +457,7 @@ class WeChatAPI:
             response = self.session.get(
                 url,
                 params=params,
-                timeout=REQUEST_TIMEOUT
+                timeout=WECHAT_TIMEOUT
             )
 
             response.raise_for_status()
@@ -415,7 +471,7 @@ class WeChatAPI:
             if access_token:
 
                 log(
-                    "微信 access_token 获取成功"
+                    "获取 access_token 成功"
                 )
 
                 return access_token
@@ -439,7 +495,7 @@ class WeChatAPI:
         except ValueError as e:
 
             log(
-                f"微信接口返回 JSON 解析失败：{e}"
+                f"access_token 返回数据解析失败：{e}"
             )
 
             return None
@@ -447,41 +503,46 @@ class WeChatAPI:
     def send_weather_message(
         self,
         access_token: str,
-        weather_data: Tuple[str, str, str, str],
+        weather_data: Tuple,
         daily_note: str
     ) -> bool:
         """
-        发送微信模板消息
+        发送天气模板消息
 
         Args:
             access_token: 微信访问令牌
-            weather_data:
-                (城市, 温度, 天气, 风力)
-            daily_note:
-                每日寄语
+            weather_data: 天气数据元组
+            daily_note: 每日寄语
 
         Returns:
-            是否发送成功
+            发送是否成功
         """
 
         if not access_token:
+
             log(
                 "错误：access_token 为空"
             )
+
             return False
 
         if not OPEN_ID:
+
             log(
                 "错误：OPEN_ID 未配置"
             )
+
             return False
 
         if not WEATHER_TEMPLATE_ID:
+
             log(
                 "错误：TEMPLATE_ID 未配置"
             )
+
             return False
 
+        # 准备消息数据
         message_data = (
             self._build_message_data(
                 weather_data,
@@ -508,23 +569,25 @@ class WeChatAPI:
                 url,
                 params=params,
                 json=message_data,
-                timeout=REQUEST_TIMEOUT
+                timeout=WECHAT_TIMEOUT
             )
 
             response.raise_for_status()
 
             result = response.json()
 
-            if result.get("errcode") == 0:
+            if result.get(
+                "errcode"
+            ) == 0:
 
                 log(
-                    "微信天气消息发送成功！"
+                    "消息发送成功"
                 )
 
                 return True
 
             log(
-                "微信消息发送失败："
+                "消息发送失败："
                 f"errcode={result.get('errcode')}, "
                 f"errmsg={result.get('errmsg')}"
             )
@@ -534,7 +597,7 @@ class WeChatAPI:
         except requests.RequestException as e:
 
             log(
-                f"发送微信消息失败：{e}"
+                f"发送消息失败：{e}"
             )
 
             return False
@@ -549,12 +612,12 @@ class WeChatAPI:
 
     @staticmethod
     def _build_message_data(
-        weather_data: Tuple[str, str, str, str],
+        weather_data: Tuple,
         daily_note: str
     ) -> Dict[str, Any]:
         """构建微信模板消息数据"""
 
-        # 使用北京时间，而不是 GitHub Runner 的 UTC 时间
+        # 使用北京时间
         today = datetime.datetime.now(
             ZoneInfo(TIMEZONE)
         ).date()
@@ -564,12 +627,14 @@ class WeChatAPI:
         )
 
         return {
-            "touser": OPEN_ID,
+            "touser": OPEN_ID.strip(),
 
-            "template_id": WEATHER_TEMPLATE_ID,
+            "template_id": (
+                WEATHER_TEMPLATE_ID.strip()
+            ),
 
             "url": (
-                "https://www.weather.com.cn/"
+                "https://mp.weixin.qq.com"
             ),
 
             "data": {
@@ -614,14 +679,19 @@ class WeChatAPI:
 class DailyInspiration:
     """每日寄语获取"""
 
-    def __init__(self, session: requests.Session):
+    def __init__(
+        self,
+        session: requests.Session
+    ):
         self.session = session
 
-    def get_daily_inspiration(self) -> str:
+    def get_daily_inspiration(
+        self
+    ) -> str:
         """
         获取每日一句情话/寄语
 
-        如果接口失败，则使用默认寄语。
+        失败时使用默认寄语
         """
 
         url = (
@@ -637,7 +707,7 @@ class DailyInspiration:
 
             response = self.session.get(
                 url,
-                timeout=8
+                timeout=INSPIRATION_TIMEOUT
             )
 
             response.raise_for_status()
@@ -661,6 +731,7 @@ class DailyInspiration:
                     ).strip()
 
                     if note:
+
                         log(
                             f"每日寄语：{note}"
                         )
@@ -685,19 +756,12 @@ class DailyInspiration:
                 f"获取每日寄语失败：{e}"
             )
 
-        # ----------------------------------------------------
-        # 默认寄语
-        # ----------------------------------------------------
-
-        default_note = (
-            "愿你的一天充满阳光和微笑！"
-        )
-
+        # 备用寄语
         log(
-            f"使用默认寄语：{default_note}"
+            f"使用默认寄语：{DEFAULT_INSPIRATION}"
         )
 
-        return default_note
+        return DEFAULT_INSPIRATION
 
 
 # ============================================================
@@ -729,56 +793,47 @@ class WeatherReporter:
         city: str
     ) -> bool:
         """
-        执行完整天气报告流程
+        执行完整的天气报告流程
         """
 
         log(
-            "========================================"
-        )
-
-        log(
-            f"开始执行天气推送：{city}"
-        )
-
-        log(
-            "========================================"
+            f"开始执行天气报告：{city}"
         )
 
         # ----------------------------------------------------
-        # 1. 获取天气
+        # 1. 获取天气数据
         # ----------------------------------------------------
 
         weather_data = (
-            self.weather_fetcher.fetch_weather_data(
-                city
-            )
+            self.weather_fetcher
+            .fetch_weather_data(city)
         )
 
         if not weather_data:
 
             log(
-                "天气数据获取失败，停止发送"
+                "天气数据获取失败"
             )
 
             return False
 
         log(
-            f"天气信息：{weather_data}"
+            f"天气信息获取成功：{weather_data}"
         )
 
         # ----------------------------------------------------
-        # 2. 获取微信 access_token
+        # 2. 获取 access_token
         # ----------------------------------------------------
 
         access_token = (
-            self.wechat_api.get_access_token()
+            self.wechat_api
+            .get_access_token()
         )
 
         if not access_token:
 
             log(
-                "无法获取 access_token，"
-                "停止发送"
+                "access_token 获取失败"
             )
 
             return False
@@ -797,24 +852,13 @@ class WeatherReporter:
         # ----------------------------------------------------
 
         success = (
-            self.wechat_api.send_weather_message(
+            self.wechat_api
+            .send_weather_message(
                 access_token,
                 weather_data,
                 daily_note
             )
         )
-
-        if success:
-
-            log(
-                "天气报告发送完成！"
-            )
-
-        else:
-
-            log(
-                "天气报告发送失败！"
-            )
 
         return success
 
@@ -836,7 +880,10 @@ def check_environment() -> bool:
     missing_vars = [
         var
         for var in required_env_vars
-        if not os.environ.get(var, "").strip()
+        if not os.environ.get(
+            var,
+            ""
+        ).strip()
     ]
 
     if missing_vars:
@@ -847,9 +894,8 @@ def check_environment() -> bool:
         )
 
         log(
-            "请在 GitHub Settings → "
-            "Secrets and variables → Actions "
-            "中配置这些变量。"
+            "请在 GitHub Secrets 中配置："
+            "APP_ID、APP_SECRET、OPEN_ID、TEMPLATE_ID"
         )
 
         return False
@@ -877,15 +923,14 @@ def main() -> int:
     )
 
     # --------------------------------------------------------
-    # 检查配置
+    # 检查必要配置
     # --------------------------------------------------------
 
     if not check_environment():
-
         return 1
 
     # --------------------------------------------------------
-    # 城市
+    # 获取城市
     # --------------------------------------------------------
 
     city = CITY
@@ -903,7 +948,7 @@ def main() -> int:
     )
 
     # --------------------------------------------------------
-    # 北京时间
+    # 获取北京时间
     # --------------------------------------------------------
 
     now = datetime.datetime.now(
@@ -930,19 +975,29 @@ def main() -> int:
         )
 
         success = (
-            reporter.report_weather(city)
+            reporter.report_weather(
+                city
+            )
         )
 
         if success:
 
             log(
-                "程序执行成功"
+                "========================================"
+            )
+
+            log(
+                "天气报告发送完成！"
+            )
+
+            log(
+                "========================================"
             )
 
             return 0
 
         log(
-            "程序执行失败"
+            "天气报告发送失败！"
         )
 
         return 1
